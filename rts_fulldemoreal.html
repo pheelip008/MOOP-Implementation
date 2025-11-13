@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>RTS Multi-Objective Optimization Demo</title>
+<style>
+  body {
+    background:#0f172a;
+    color:#f8fafc;
+    font-family:Arial;
+    margin:0;
+    display:flex;
+    height:100vh;
+    overflow:hidden;
+  }
+  /* Sidebar */
+  .sidebar {
+    width:260px;
+    background:#111827;
+    padding:20px;
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+    border-right:2px solid #1e293b;
+  }
+  .sidebar h2 { font-size:1rem; margin-bottom:10px; }
+  .sliders { width:100%; margin-bottom:20px; }
+  .sliders div { margin-bottom:15px; text-align:center; }
+  input[type=range] {
+    width:90%;
+    transition: all 0.3s ease-in-out;
+  }
+  .val {
+    font-size:0.85rem;
+    margin-top:3px;
+    color:#93c5fd;
+    font-family:monospace;
+  }
+  button {
+    width:90%;
+    background:#2563eb;
+    border:none;
+    color:white;
+    padding:8px 14px;
+    border-radius:6px;
+    cursor:pointer;
+    margin-top:6px;
+  }
+  button:hover { background:#1d4ed8; }
+  #genInfo {
+    font-size:0.85rem;
+    color:#cbd5e1;
+    text-align:center;
+    margin-top:15px;
+  }
+  /* Main area */
+  .main {
+    flex:1;
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+    overflow:auto;
+    padding:10px;
+  }
+  canvas {
+    background:#1e293b;
+    border-radius:10px;
+    box-shadow:0 0 10px #000;
+  }
+  #charts {
+    display:flex;
+    justify-content:center;
+    gap:20px;
+    flex-wrap:wrap;
+    margin-top:15px;
+  }
+  .chart {
+    background:#111827;
+    padding:10px;
+    border-radius:8px;
+  }
+</style>
+</head>
+<body>
+  <!-- Sidebar -->
+  <div class="sidebar">
+    <h2>⚙️ Controls</h2>
+    <div class="sliders">
+      <div>
+        <label>Aggression</label><br>
+        <input id="aggr" type="range" min="0" max="1" step="0.01" value="0.6">
+        <div id="aggrVal" class="val">0.60</div>
+      </div>
+      <div>
+        <label>Retreat Threshold</label><br>
+        <input id="retreat" type="range" min="0" max="1" step="0.01" value="0.3">
+        <div id="retreatVal" class="val">0.30</div>
+      </div>
+      <div>
+        <label>Attack Probability</label><br>
+        <input id="attack" type="range" min="0" max="1" step="0.01" value="0.7">
+        <div id="attackVal" class="val">0.70</div>
+      </div>
+    </div>
+    <button id="runSim">▶️ Run Simulation</button>
+    <button id="startOpt">🚀 Run Optimization</button>
+    <div id="genInfo"></div>
+  </div>
+
+  <!-- Main content -->
+  <div class="main">
+    <h2>🎮 RTS Multi-Objective Optimization Demo</h2>
+    <canvas id="sim" width="700" height="500"></canvas>
+    <div id="charts">
+      <div class="chart"><canvas id="pareto" width="300" height="250"></canvas><br><small>Pareto Front</small></div>
+      <div class="chart"><canvas id="progress" width="300" height="250"></canvas><br><small>Best Damage Done</small></div>
+      <div class="chart"><canvas id="params" width="300" height="250"></canvas><br><small>Parameter Evolution</small></div>
+    </div>
+  </div>
+
+<script>
+/* ---------- SLIDER LOGIC ---------- */
+const aggrSlider = document.getElementById('aggr');
+const retreatSlider = document.getElementById('retreat');
+const attackSlider = document.getElementById('attack');
+const aggrVal = document.getElementById('aggrVal');
+const retreatVal = document.getElementById('retreatVal');
+const attackVal = document.getElementById('attackVal');
+function updateVals(){
+  aggrVal.textContent = parseFloat(aggrSlider.value).toFixed(2);
+  retreatVal.textContent = parseFloat(retreatSlider.value).toFixed(2);
+  attackVal.textContent = parseFloat(attackSlider.value).toFixed(2);
+}
+[aggrSlider,retreatSlider,attackSlider].forEach(sl=>sl.oninput=updateVals);
+updateVals();
+
+/* ---------- SIMULATION LOGIC ---------- */
+const simCanvas=document.getElementById('sim');
+const ctx=simCanvas.getContext('2d');
+const W=simCanvas.width,H=simCanvas.height;
+const UNIT_HP=100, UNIT_SPEED=3, UNIT_RANGE=25, UNIT_DMG=10;
+const FRIEND_COUNT=4, ENEMY_COUNT=4;
+function rand(a,b){return Math.random()*(b-a)+a;}
+function dist(a,b){return Math.hypot(a.x-b.x,a.y-b.y);}
+function clamp(v,a,b){return Math.max(a,Math.min(b,v));}
+class Unit{constructor(x,y,team){this.x=x;this.y=y;this.team=team;this.hp=UNIT_HP;this.alive=true;}}
+
+function simulateBattle(params){
+  const [aggr,retreat,attack]=params;
+  let friends=Array.from({length:FRIEND_COUNT},()=>new Unit(rand(50,250),rand(50,450),'f'));
+  let enemies=Array.from({length:ENEMY_COUNT},()=>new Unit(rand(450,650),rand(50,450),'e'));
+  let dmgDone=0,dmgTaken=0;
+  for(let tick=0;tick<120;tick++){
+    for(const f of friends){
+      if(!f.alive) continue;
+      const aliveE=enemies.filter(e=>e.alive);
+      if(!aliveE.length) continue;
+      const n=aliveE.reduce((p,c)=>dist(f,c)<dist(f,p)?c:p);
+      const d=dist(f,n);
+      const hpFrac=f.hp/UNIT_HP;
+      let vx=0,vy=0;
+      if(hpFrac<retreat){vx=f.x-n.x;vy=f.y-n.y;}
+      else {vx=(n.x-f.x)*aggr+(Math.random()-0.5)*(1-aggr)*30;
+            vy=(n.y-f.y)*aggr+(Math.random()-0.5)*(1-aggr)*30;}
+      const len=Math.hypot(vx,vy)||1; vx/=len; vy/=len;
+      f.x=clamp(f.x+vx*UNIT_SPEED,0,W); f.y=clamp(f.y+vy*UNIT_SPEED,0,H);
+      if(d<UNIT_RANGE && Math.random()<attack){n.hp-=UNIT_DMG;dmgDone+=UNIT_DMG;if(n.hp<=0)n.alive=false;}
+    }
+    for(const e of enemies){
+      if(!e.alive) continue;
+      const aliveF=friends.filter(f=>f.alive); if(!aliveF.length) continue;
+      const n=aliveF.reduce((p,c)=>dist(e,c)<dist(e,p)?c:p);
+      const d=dist(e,n);
+      let vx=(n.x-e.x)*0.9, vy=(n.y-e.y)*0.9;
+      const len=Math.hypot(vx,vy)||1; vx/=len; vy/=len;
+      e.x=clamp(e.x+vx*UNIT_SPEED*0.8,0,W); e.y=clamp(e.y+vy*UNIT_SPEED*0.8,0,H);
+      if(d<UNIT_RANGE && Math.random()<0.6){n.hp-=UNIT_DMG;dmgTaken+=UNIT_DMG;if(n.hp<=0)n.alive=false;}
+    }
+  }
+  return {done:dmgDone,taken:dmgTaken};
+}
+
+function runLiveSim(params){
+  let friends=Array.from({length:FRIEND_COUNT},()=>new Unit(rand(50,250),rand(50,450),'f'));
+  let enemies=Array.from({length:ENEMY_COUNT},()=>new Unit(rand(450,650),rand(50,450),'e'));
+  let dmgDone=0,dmgTaken=0;
+  function step(){
+    for(const f of friends){
+      if(!f.alive) continue;
+      const aliveE=enemies.filter(e=>e.alive); if(!aliveE.length) continue;
+      const n=aliveE.reduce((p,c)=>dist(f,c)<dist(f,p)?c:p);
+      const d=dist(f,n);
+      const hpFrac=f.hp/UNIT_HP;
+      let vx=0,vy=0;
+      if(hpFrac<params[1]){vx=f.x-n.x;vy=f.y-n.y;}
+      else {vx=(n.x-f.x)*params[0]+(Math.random()-0.5)*(1-params[0])*30;
+            vy=(n.y-f.y)*params[0]+(Math.random()-0.5)*(1-params[0])*30;}
+      const len=Math.hypot(vx,vy)||1; vx/=len; vy/=len;
+      f.x=clamp(f.x+vx*UNIT_SPEED,0,W); f.y=clamp(f.y+vy*UNIT_SPEED,0,H);
+      if(d<UNIT_RANGE && Math.random()<params[2]){n.hp-=UNIT_DMG;dmgDone+=UNIT_DMG;if(n.hp<=0)n.alive=false;}
+    }
+    for(const e of enemies){
+      if(!e.alive) continue;
+      const aliveF=friends.filter(f=>f.alive); if(!aliveF.length) continue;
+      const n=aliveF.reduce((p,c)=>dist(e,c)<dist(e,p)?c:p);
+      const d=dist(e,n);
+      let vx=(n.x-e.x)*0.9, vy=(n.y-e.y)*0.9;
+      const len=Math.hypot(vx,vy)||1; vx/=len; vy/=len;
+      e.x=clamp(e.x+vx*UNIT_SPEED*0.8,0,W); e.y=clamp(e.y+vy*UNIT_SPEED*0.8,0,H);
+      if(d<UNIT_RANGE && Math.random()<0.6){n.hp-=UNIT_DMG;dmgTaken+=UNIT_DMG;if(n.hp<=0)n.alive=false;}
+    }
+  }
+  function draw(){
+    ctx.clearRect(0,0,W,H);
+    for(const f of friends){if(f.alive){ctx.fillStyle='#38bdf8';ctx.beginPath();ctx.arc(f.x,f.y,8,0,2*Math.PI);ctx.fill();}}
+    for(const e of enemies){if(e.alive){ctx.fillStyle='#ef4444';ctx.beginPath();ctx.arc(e.x,e.y,8,0,2*Math.PI);ctx.fill();}}
+    ctx.fillStyle='#cbd5e1';
+    ctx.font = "24px Arial";
+    ctx.fillText(`Damage Done: ${dmgDone.toFixed(0)} | Damage Taken: ${dmgTaken.toFixed(0)}`,150,40);
+  }
+  function loop(){
+    step(); draw();
+    if(friends.some(f=>f.alive)&&enemies.some(e=>e.alive)) requestAnimationFrame(loop);
+  }
+  loop();
+}
+document.getElementById("runSim").onclick=()=>{
+  const params=[parseFloat(aggrSlider.value),parseFloat(retreatSlider.value),parseFloat(attackSlider.value)];
+  runLiveSim(params);
+};
+
+/* ---------- OPTIMIZATION ---------- */
+function randomParamsAround(base){return base.map(p=>clamp(p+(Math.random()-0.5)*0.3,0,1));}
+function mutate(params){return params.map(p=>clamp(p+(Math.random()-0.5)*0.2,0,1));}
+function crossover(a,b){const alpha=Math.random();return a.map((v,i)=>alpha*v+(1-alpha)*b[i]);}
+function dominates(a,b){return (a.done>=b.done && a.taken<=b.taken)&&(a.done>b.done||a.taken<b.taken);}
+const paretoCtx=document.getElementById('pareto').getContext('2d');
+const progCtx=document.getElementById('progress').getContext('2d');
+const paramCtx=document.getElementById('params').getContext('2d');
+
+// function drawPareto(fitness,pareto){
+//   paretoCtx.clearRect(0,0,300,250);
+//   paretoCtx.fillStyle="#64748b";
+//   for(const f of fitness){paretoCtx.beginPath();paretoCtx.arc(280-f.done/4, f.taken/4+20,3,0,2*Math.PI);paretoCtx.fill();}
+//   paretoCtx.fillStyle="#22c55e";
+//   for(const i of pareto){const f=fitness[i];paretoCtx.beginPath();paretoCtx.arc(280-f.done/4, f.taken/4+20,4,0,2*Math.PI);paretoCtx.fill();}
+// }
+function drawPareto(fitness,pareto){
+  paretoCtx.clearRect(0,0,300,250);
+  paretoCtx.strokeStyle="#475569";
+  paretoCtx.beginPath();
+  paretoCtx.moveTo(30,10); paretoCtx.lineTo(30,240); // Y
+  paretoCtx.lineTo(290,240); paretoCtx.stroke();     // X
+
+  paretoCtx.fillStyle="#9ca3af";
+  paretoCtx.font="10px Arial";
+  paretoCtx.fillText("Damage Done →", 140, 245);
+  paretoCtx.fillText("↑ Damage Taken", 5, 20);
+
+  // Scale note: more damage done → right, less damage taken → up
+  paretoCtx.fillStyle="#64748b";
+  for(const f of fitness){
+    const x=30+f.done/4; const y=240-f.taken/4;
+    paretoCtx.beginPath(); paretoCtx.arc(x,y,3,0,2*Math.PI); paretoCtx.fill();
+  }
+  paretoCtx.fillStyle="#22c55e";
+  for(const i of pareto){
+    const f=fitness[i]; const x=30+f.done/4; const y=240-f.taken/4;
+    paretoCtx.beginPath(); paretoCtx.arc(x,y,4,0,2*Math.PI); paretoCtx.fill();
+  }
+
+  paretoCtx.fillStyle="#22c55e"; paretoCtx.fillText("Pareto Front",200,20);
+  paretoCtx.fillStyle="#64748b"; paretoCtx.fillText("Other Strategies",200,35);
+}
+
+// function drawProgress(hist){
+//   progCtx.clearRect(0,0,300,250);
+//   progCtx.beginPath();
+//   progCtx.strokeStyle="#60a5fa";
+//   progCtx.moveTo(10,240);
+//   hist.forEach((v,i)=>progCtx.lineTo(10+i*15,240-v/2));
+//   progCtx.stroke();
+// }
+function drawProgress(hist){
+  progCtx.clearRect(0,0,300,250);
+
+  // === Axes ===
+  progCtx.strokeStyle = "#475569";
+  progCtx.beginPath();
+  progCtx.moveTo(30,10);     // y-axis top
+  progCtx.lineTo(30,240);    // y-axis bottom
+  progCtx.lineTo(290,240);   // x-axis right
+  progCtx.stroke();
+
+  // === Labels ===
+  progCtx.fillStyle = "#9ca3af";
+  progCtx.font = "10px Arial";
+  progCtx.fillText("Generations →", 110, 245);
+  progCtx.fillText("↑ Damage Done", 5, 20);
+
+  // === Determine scale dynamically ===
+  const maxVal = Math.max(...hist, 1); // avoid divide by zero
+  const xStep = (260 / Math.max(hist.length - 1, 1)); // spacing per gen
+  const yScale = 200 / maxVal;
+
+  // === Draw y-axis ticks ===
+  progCtx.fillStyle = "#94a3b8";
+  progCtx.font = "9px monospace";
+  for (let i = 0; i <= 5; i++) {
+    const val = (maxVal * i / 5).toFixed(0);
+    const y = 240 - i * (200 / 5);
+    progCtx.fillText(val, 5, y + 3);
+    progCtx.strokeStyle = "#1e293b";
+    progCtx.beginPath();
+    progCtx.moveTo(30, y);
+    progCtx.lineTo(290, y);
+    progCtx.stroke();
+  }
+
+  // === Plot line ===
+  progCtx.beginPath();
+  progCtx.strokeStyle = "#60a5fa";
+  progCtx.lineWidth = 2;
+  progCtx.moveTo(30, 240 - hist[0] * yScale);
+  hist.forEach((v, i) => {
+    progCtx.lineTo(30 + i * xStep, 240 - v * yScale);
+  });
+  progCtx.stroke();
+
+  // === Dots on line ===
+  progCtx.fillStyle = "#3b82f6";
+  hist.forEach((v, i) => {
+    const x = 30 + i * xStep;
+    const y = 240 - v * yScale;
+    progCtx.beginPath();
+    progCtx.arc(x, y, 3, 0, 2 * Math.PI);
+    progCtx.fill();
+  });
+
+  // === Chart title ===
+  progCtx.fillStyle = "#e2e8f0";
+  progCtx.font = "12px Arial";
+  progCtx.fillText("Best Damage Done per Generation", 60, 15);
+}
+
+function drawParams(history){
+  paramCtx.clearRect(0,0,300,250);
+  
+  // Axes
+  paramCtx.strokeStyle="#475569";
+  paramCtx.beginPath();
+  paramCtx.moveTo(30,10); paramCtx.lineTo(30,240); // Y-axis
+  paramCtx.lineTo(290,240); paramCtx.stroke();     // X-axis
+  
+  // Labels and ticks
+  paramCtx.fillStyle="#9ca3af";
+  paramCtx.font="10px Arial";
+  paramCtx.fillText("Gen →", 130, 245);
+  paramCtx.fillText("Value", 5, 20);
+  for(let i=0;i<=10;i++){
+    const y=240 - i*20;
+    paramCtx.fillText((i/10).toFixed(1),5,y);
+  }
+
+  const colors=["#60a5fa","#facc15","#f87171"];
+  const names=["Agg","Ret","Atk"];
+  
+  // Plot each parameter history
+  history.forEach((arr,i)=>{
+    paramCtx.beginPath();
+    paramCtx.strokeStyle=colors[i];
+    paramCtx.moveTo(30,240-arr[0]*200);
+    arr.forEach((v,idx)=>paramCtx.lineTo(30+idx*15,240-v*200));
+    paramCtx.stroke();
+  });
+
+  // Legend
+  paramCtx.font="11px Arial";
+  names.forEach((n,i)=>{
+    paramCtx.fillStyle=colors[i];
+    paramCtx.fillText(n, 220+i*20, 20);
+  });
+}
+
+
+async function runOptimization(){
+  const genInfo=document.getElementById('genInfo');
+  const base=[parseFloat(aggrSlider.value),parseFloat(retreatSlider.value),parseFloat(attackSlider.value)];
+  const gens=15,popSize=20;
+  let pop=Array.from({length:popSize},()=>randomParamsAround(base));
+  let fitness=pop.map(p=>simulateBattle(p));
+  let bestHist=[], paramHist=[[],[],[]];
+
+  for(let g=0;g<gens;g++){
+    let pareto=[];
+    for(let i=0;i<popSize;i++){
+      let dominated=false;
+      for(let j=0;j<popSize;j++){
+        if(i!==j && dominates(fitness[j],fitness[i])){dominated=true;break;}
+      }
+      if(!dominated) pareto.push(i);
+    }
+    const bestIdx = fitness.map(f=>f.done).indexOf(Math.max(...fitness.map(f=>f.done)));
+    const bestParams = pop[bestIdx];
+    const bestDmg = fitness[bestIdx].done;
+    bestHist.push(bestDmg);
+    paramHist[0].push(bestParams[0]); paramHist[1].push(bestParams[1]); paramHist[2].push(bestParams[2]);
+    aggrSlider.value=bestParams[0]; retreatSlider.value=bestParams[1]; attackSlider.value=bestParams[2]; updateVals();
+    genInfo.innerHTML=`<b>Generation ${g+1}/${gens}</b><br>Best Damage Done: ${bestDmg.toFixed(1)}<br>Agg:${bestParams[0].toFixed(2)} Ret:${bestParams[1].toFixed(2)} Atk:${bestParams[2].toFixed(2)}`;
+    drawPareto(fitness,pareto); drawProgress(bestHist); drawParams(paramHist);
+    await new Promise(r=>setTimeout(r,300));
+    const newPop=[];
+    while(newPop.length<popSize){
+      const p1=pop[Math.floor(Math.random()*popSize)];
+      const p2=pop[Math.floor(Math.random()*popSize)];
+      let child=crossover(p1,p2);
+      if(Math.random()<0.4) child=mutate(child);
+      newPop.push(child);
+    }
+    pop=newPop; fitness=pop.map(p=>simulateBattle(p));
+  }
+  let bestIndex=0,minScore=Infinity;
+  for(let i=0;i<fitness.length;i++){
+    const f=fitness[i];
+    const score=(1-f.done/Math.max(...fitness.map(x=>x.done)))**2+(f.taken/Math.max(...fitness.map(x=>x.taken)))**2;
+    if(score<minScore){minScore=score;bestIndex=i;}
+  }
+  const best=pop[bestIndex];
+  aggrSlider.value=best[0]; retreatSlider.value=best[1]; attackSlider.value=best[2]; updateVals();
+  genInfo.innerHTML+=`<br><br>🏆 <b>Final Strategy</b> → Agg:${best[0].toFixed(2)} Ret:${best[1].toFixed(2)} Atk:${best[2].toFixed(2)}`;
+  runLiveSim(best);
+}
+document.getElementById('startOpt').onclick=runOptimization;
+</script>
+</body>
+</html>
